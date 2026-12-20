@@ -6,6 +6,7 @@ import com.ganhaoton.lucine.bridge.ListenToMeBridge;
 import com.ganhaoton.lucine.data.Binding;
 import com.ganhaoton.lucine.data.ChatList;
 import com.ganhaoton.lucine.data.DataManager;
+import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
@@ -16,6 +17,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.item.ItemTossEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -37,12 +39,28 @@ public final class TossHandler {
     private static final double MOVED_EPS_SQ = 0.04D; // 0.2 格
     /** 追踪超时（毫秒），防止掉落物卡住/被捡导致集合泄漏。 */
     private static final long TRACK_TIMEOUT_MS = 10_000L;
+    /** 定期清扫的间隔（tick）。掉落物被捡走/合并后不再 tick，单靠实体 tick 里的超时判断清不掉它们。 */
+    private static final int SWEEP_INTERVAL_TICKS = 200;
 
     /** 被追踪的掉落物：记录初始位置、是否动过、丢出者 UUID、开始时间。 */
     private record Tracked(Vec3 start, boolean moved, UUID thrower, long startMs) {
     }
 
     private static final Map<UUID, Tracked> TRACKED = new LinkedHashMap<>();
+    private static int tickCounter;
+
+    /** 每 200 tick 清一次过期记录：掉落物被捡走、合并、清除，或投掷被其他模组取消时，都不会再 tick。 */
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        tickCounter = (tickCounter + 1) % SWEEP_INTERVAL_TICKS;
+        if (tickCounter != 0 || TRACKED.isEmpty()) return;
+        long now = Util.getMillis();
+        int before = TRACKED.size();
+        TRACKED.entrySet().removeIf(e -> now - e.getValue().startMs() > TRACK_TIMEOUT_MS);
+        if (TRACKED.size() != before) {
+            Debug.log("TOSS", "清扫过期追踪 {} 条，剩余 {}", before - TRACKED.size(), TRACKED.size());
+        }
+    }
 
     /** 丢出瞬间只做登记，真正判定在 EntityTickEvent。 */
     @SubscribeEvent
@@ -51,7 +69,7 @@ public final class TossHandler {
         if (player.level().isClientSide()) return;
         ItemEntity item = event.getEntity();
         TRACKED.put(item.getUUID(), new Tracked(
-                item.position(), false, player.getUUID(), System.currentTimeMillis()));
+                item.position(), false, player.getUUID(), Util.getMillis()));
         Debug.log("TOSS", "登记掉落物 player={} item={} uuid={} pos={}",
                 player.getGameProfile().getName(),
                 BuiltInRegistries.ITEM.getKey(item.getItem().getItem()), item.getUUID(), item.position());
@@ -70,7 +88,7 @@ public final class TossHandler {
         if (tracked == null) return;
 
         // 超时清理：掉落物被捡走、卡住或玩家离开，都不能让追踪集无限增长
-        long now = System.currentTimeMillis();
+        long now = Util.getMillis();
         if (now - tracked.startMs() > TRACK_TIMEOUT_MS) {
             TRACKED.remove(uuid);
             Debug.log("TOSS", "追踪超时，放弃 uuid={}", uuid);
@@ -101,9 +119,8 @@ public final class TossHandler {
         ChatList list = DataManager.INSTANCE.chatList(binding.list());
         ChatList.Content content = list == null ? null : list.findContent(itemId);
         if (content != null) {
-            String dialogueId = ChatList.dialogueId(list.id(), itemId);
-            DataManager.INSTANCE.regenerateListenToMeFiles();
-            ListenToMeBridge.showChat(dialogueId, player);
+            // 正常投掷不做磁盘读写；仅当数据变更过时桥接层才重新生成并刷新 Listen to me
+            ListenToMeBridge.showChat(ChatList.dialogueId(list.id(), itemId), player);
             Debug.log("TOSS", "进入方块触发 player={} item={} list={} 方块={}",
                     player.getGameProfile().getName(), itemId, list.id(), current);
             Lucine.LOGGER.info("进入方块触发：玩家={} 物品={} 列表={} 方块={}",

@@ -9,6 +9,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.loading.FMLLoader;
@@ -20,27 +22,19 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
-/** 网络载荷：内容统一用 UTF-8 字符串/字符串数组承载，编解码简单可靠。 */
+/** 网络载荷：内容统一用 UTF-8 字符串数组承载，编解码简单可靠。 */
 public final class ModPayloads {
     private ModPayloads() {
     }
 
+    /**
+     * 字符串长度上限（字符数），编解码必须使用同一个值：
+     * 无参 writeUtf 默认上限只有 32767，超过就会在编码阶段抛 EncoderException。
+     * 注意：单包仍受原版 2 MiB 包体上限约束，4M 只是编解码层的上限。
+     */
     private static final int MAX_JSON = 4_000_000;
-
-    private static StreamCodec<RegistryFriendlyByteBuf, String> stringCodec() {
-        return new StreamCodec<>() {
-            @Override
-            public String decode(RegistryFriendlyByteBuf buf) {
-                return buf.readUtf(MAX_JSON);
-            }
-
-            @Override
-            public void encode(RegistryFriendlyByteBuf buf, String value) {
-                buf.writeUtf(value == null ? "" : value);
-            }
-        };
-    }
 
     private static StreamCodec<RegistryFriendlyByteBuf, List<String>> stringListCodec() {
         return new StreamCodec<>() {
@@ -55,7 +49,7 @@ public final class ModPayloads {
             @Override
             public void encode(RegistryFriendlyByteBuf buf, List<String> value) {
                 buf.writeVarInt(value.size());
-                for (String s : value) buf.writeUtf(s == null ? "" : s);
+                for (String s : value) buf.writeUtf(s == null ? "" : s, MAX_JSON);
             }
         };
     }
@@ -69,31 +63,6 @@ public final class ModPayloads {
 
         @Override
         public Type<OpenSyncScreenPayload> type() {
-            return TYPE;
-        }
-    }
-
-    /** S→C：从服务器下发对话列表 ID 列表。 */
-    public record SyncChatListIdsPayload(List<String> ids) implements CustomPacketPayload {
-        public static final Type<SyncChatListIdsPayload> TYPE =
-                new Type<>(ResourceLocation.fromNamespaceAndPath(Lucine.MODID, "sync_chatlist_ids"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, SyncChatListIdsPayload> CODEC =
-                new StreamCodec<>() {
-                    private final StreamCodec<RegistryFriendlyByteBuf, List<String>> inner = stringListCodec();
-
-                    @Override
-                    public SyncChatListIdsPayload decode(RegistryFriendlyByteBuf buf) {
-                        return new SyncChatListIdsPayload(inner.decode(buf));
-                    }
-
-                    @Override
-                    public void encode(RegistryFriendlyByteBuf buf, SyncChatListIdsPayload value) {
-                        inner.encode(buf, value.ids());
-                    }
-                };
-
-        @Override
-        public Type<SyncChatListIdsPayload> type() {
             return TYPE;
         }
     }
@@ -151,8 +120,8 @@ public final class ModPayloads {
     }
 
     /** 服务端下发自己的全部 chatlist 文件；按累计大小分片，避免单包超限。 */
-    public static void sendChatListsTo(net.minecraft.server.level.ServerPlayer player) {
-        List<java.util.Map.Entry<String, String>> files = DataManager.INSTANCE.serverChatListFiles();
+    public static void sendChatListsTo(ServerPlayer player) {
+        List<Map.Entry<String, String>> files = DataManager.INSTANCE.serverChatListFiles();
         if (files.isEmpty()) return;
         List<String> names = new ArrayList<>();
         List<String> contents = new ArrayList<>();
@@ -188,9 +157,6 @@ public final class ModPayloads {
             PayloadRegistrar registrar = event.registrar("1");
             registrar.playToClient(OpenSyncScreenPayload.TYPE, OpenSyncScreenPayload.CODEC,
                     (payload, context) -> withClient(context, ClientHandler::openSyncScreen));
-            registrar.playToClient(SyncChatListIdsPayload.TYPE, SyncChatListIdsPayload.CODEC,
-                    (payload, context) -> withClient(context,
-                            () -> ClientHandler.onServerList(payload.ids())));
             registrar.playToClient(ServerChatListsPayload.TYPE, ServerChatListsPayload.CODEC,
                     (payload, context) -> withClient(context,
                             () -> ClientHandler.onServerChatLists(payload.names(), payload.contents())));
@@ -199,22 +165,31 @@ public final class ModPayloads {
         }
 
         private static void onUpload(IPayloadContext context, UploadPayload payload) {
-            if (!(context.player() instanceof net.minecraft.server.level.ServerPlayer player)) return;
+            if (!(context.player() instanceof ServerPlayer player)) return;
             if (!player.hasPermissions(2)) {
-                context.disconnect(Component.literal("你没有权限上传对话列表。"));
+                // 没有权限只拒绝这一次上传，不把玩家踢下线
+                Lucine.LOGGER.warn("玩家 {} 没有管理员权限，已忽略其上传的对话列表",
+                        player.getGameProfile().getName());
+                player.sendSystemMessage(Component.literal("你没有权限上传对话列表。"));
                 return;
             }
-            List<java.util.Map.Entry<String, String>> files = new ArrayList<>();
+            List<Map.Entry<String, String>> files = new ArrayList<>();
             for (int i = 0; i < payload.names().size() && i < payload.contents().size(); i++) {
-                files.add(java.util.Map.entry(payload.names().get(i), payload.contents().get(i)));
+                files.add(Map.entry(payload.names().get(i), payload.contents().get(i)));
             }
-            int count = DataManager.INSTANCE.acceptUploads(files);
-            net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
-                    new SyncChatListIdsPayload(new ArrayList<>(DataManager.INSTANCE.chatLists().keySet())));
-            // 上传后服务端列表已变，回灌全部文件给该玩家，保证本地与服务端一致
-            sendChatListsTo(player);
-            Lucine.LOGGER.info("玩家 {} 上传了 {} 个对话列表文件",
-                    player.getGameProfile().getName(), count);
+            DataManager.UploadResult result = DataManager.INSTANCE.acceptUploads(files);
+            // 上传后服务端列表已变，把全部文件回灌给所有在线玩家，保证各自的服务器副本一致
+            MinecraftServer server = player.level().getServer();
+            if (server != null) {
+                for (ServerPlayer online : server.getPlayerList().getPlayers()) sendChatListsTo(online);
+            }
+            String message = "服务器已接收 " + result.accepted() + " 个对话列表文件。";
+            if (!result.rejected().isEmpty()) {
+                message += "以下文件内容不合格，未被接收：" + String.join("、", result.rejected());
+            }
+            player.sendSystemMessage(Component.literal(message));
+            Lucine.LOGGER.info("玩家 {} 上传了 {} 个对话列表文件，{} 个被拒绝",
+                    player.getGameProfile().getName(), result.accepted(), result.rejected().size());
         }
 
         private static void withClient(IPayloadContext context, Runnable action) {

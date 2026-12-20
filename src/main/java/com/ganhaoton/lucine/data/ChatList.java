@@ -20,6 +20,8 @@ public final class ChatList {
     private String title = "";
     private final List<Content> contents = new ArrayList<>();
     private Achievement achievement;
+    /** 该列表是从哪个文件读来的（仅文件名）；删除时按它删，避免文件内 id 与文件名不一致时删不到。 */
+    private String sourceFile;
 
     /** 一组触发物品 + 对应的对话页。 */
     public record Content(List<String> items, List<Dialog> dialogs) {
@@ -67,6 +69,58 @@ public final class ChatList {
 
     public void achievement(Achievement achievement) {
         this.achievement = achievement;
+    }
+
+    public String sourceFile() {
+        return sourceFile;
+    }
+
+    public void sourceFile(String sourceFile) {
+        this.sourceFile = sourceFile;
+    }
+
+    /**
+     * 校验并解析一份对话列表 JSON；文件内的 id 字段优先，否则用 fallbackId。
+     * 结构不合格时抛出 IllegalArgumentException，消息为具体的中文原因。
+     * 只校验类型与必需字段，不要求 item/Dialog 非空（新建的空列表也要能上传）。
+     */
+    public static ChatList parse(String json, String fallbackId) {
+        JsonElement rootEl;
+        try {
+            rootEl = JsonParser.parseString(json);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("不是合法的 JSON");
+        }
+        if (!rootEl.isJsonObject()) throw new IllegalArgumentException("根节点必须是 JSON 对象");
+        JsonObject root = rootEl.getAsJsonObject();
+        JsonElement contentEl = root.get("Content");
+        if (contentEl == null || !contentEl.isJsonArray()) {
+            throw new IllegalArgumentException("缺少 Content 数组");
+        }
+        int index = 0;
+        for (JsonElement el : contentEl.getAsJsonArray()) {
+            String where = "Content[" + index++ + "]";
+            if (!el.isJsonObject()) throw new IllegalArgumentException(where + " 必须是对象");
+            JsonObject co = el.getAsJsonObject();
+            JsonElement itemEl = co.get("item");
+            if (itemEl == null || !itemEl.isJsonArray()) {
+                throw new IllegalArgumentException(where + " 的 item 必须是数组");
+            }
+            for (JsonElement s : itemEl.getAsJsonArray()) {
+                if (!s.isJsonPrimitive() || s.getAsString().isBlank()) {
+                    throw new IllegalArgumentException(where + " 的 item 只能是非空字符串");
+                }
+            }
+            JsonElement dialogEl = co.get("Dialog");
+            if (dialogEl != null && !dialogEl.isJsonArray()) {
+                throw new IllegalArgumentException(where + " 的 Dialog 必须是数组");
+            }
+        }
+        String id = root.has("id") && root.get("id").isJsonPrimitive() && !root.get("id").getAsString().isBlank()
+                ? root.get("id").getAsString() : fallbackId;
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("缺少对话列表 id");
+        // 与命令、绑定保持一致：不带命名空间的 ID 补 listentome:，否则按命令里的 ID 查不到它
+        return fromJson(normalizeId(id), json);
     }
 
     /** 按物品 ID 找匹配的内容项；同一物品出现在多项时取第一项。 */
@@ -220,6 +274,8 @@ public final class ChatList {
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
         String id = root.has("id") && root.get("id").isJsonPrimitive()
                 ? root.get("id").getAsString() : fallbackId;
-        return fromJson(id, json);
+        ChatList list = fromJson(normalizeId(id), json);
+        list.sourceFile = path.getFileName().toString();
+        return list;
     }
 }

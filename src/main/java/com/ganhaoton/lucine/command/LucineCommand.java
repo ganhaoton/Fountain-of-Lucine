@@ -22,8 +22,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-import java.util.ArrayList;
-
 @EventBusSubscriber(modid = Lucine.MODID)
 public final class LucineCommand {
     private LucineCommand() {
@@ -33,8 +31,10 @@ public final class LucineCommand {
     public static void register(RegisterCommandsEvent event) {
         DataManager.INSTANCE.load();
 
-        // /lucine sync —— 打开同步页面（单人无效）
-        var sync = Commands.literal("sync").executes(LucineCommand::sync);
+        // /lucine sync —— 打开同步页面（仅管理员；纯单人游戏没有同步对象）
+        var sync = Commands.literal("sync")
+                .requires(src -> src.hasPermission(2))
+                .executes(LucineCommand::sync);
 
         // /lucine create <id>
         var create = Commands.literal("create")
@@ -82,8 +82,8 @@ public final class LucineCommand {
             ctx.getSource().sendFailure(Component.literal("该命令只能由玩家执行。"));
             return 0;
         }
-        // 单人 / 局域网 integrated server：自己和自己没有同步的意义
-        if (ctx.getSource().getServer().isSingleplayer()) {
+        // 单人且未开放局域网：自己和自己没有同步的意义。开放局域网的房主可以向加入的玩家同步。
+        if (ctx.getSource().getServer().isSingleplayer() && !ctx.getSource().getServer().isPublished()) {
             ctx.getSource().sendFailure(Component.literal("你和你自己同步?这不对吧?"));
             return 0;
         }
@@ -93,7 +93,12 @@ public final class LucineCommand {
     }
 
     private static int create(CommandContext<CommandSourceStack> ctx) {
-        String id = ChatList.normalizeId(IdArgument.getId(ctx, "id"));
+        String raw = IdArgument.getId(ctx, "id");
+        if (raw.isBlank()) {
+            ctx.getSource().sendFailure(Component.literal("对话列表 ID 不能为空。"));
+            return 0;
+        }
+        String id = ChatList.normalizeId(raw);
         boolean ok = DataManager.INSTANCE.createChatList(id, id);
         ctx.getSource().sendSuccess(() -> Component.literal(ok
                 ? "已创建对话列表 '" + id + "'。"
@@ -134,7 +139,8 @@ public final class LucineCommand {
         String id = ChatList.normalizeId(IdArgument.getId(ctx, "id"));
         boolean ok = DataManager.INSTANCE.deleteChatList(id);
         if (ok) {
-            DataManager.INSTANCE.regenerateListenToMeFiles();
+            // 重新生成并清掉该列表遗留的 Listen to me 对话/成就文件，再让 Listen to me 重读
+            DataManager.INSTANCE.ensureGenerated();
             ListenToMeBridge.refresh();
         }
         ctx.getSource().sendSuccess(() -> Component.literal(ok
@@ -147,6 +153,11 @@ public final class LucineCommand {
         String id = ChatList.normalizeId(IdArgument.getId(ctx, "id"));
         String item = IdArgument.getId(ctx, "item");
         ServerPlayer player = ctx.getSource().getPlayer();
+        if (player == null) {
+            // player 为 null 时 Listen to me 会广播给所有玩家，与"向执行者展示"不符
+            ctx.getSource().sendFailure(Component.literal("该命令只能由玩家执行。"));
+            return 0;
+        }
         ChatList list = DataManager.INSTANCE.chatList(id);
         if (list == null) {
             ctx.getSource().sendFailure(Component.literal("对话列表 '" + id + "' 不存在。"));
@@ -158,7 +169,6 @@ public final class LucineCommand {
                     "对话列表 '" + id + "' 中没有物品 '" + item + "' 的对话。"));
             return 0;
         }
-        DataManager.INSTANCE.regenerateListenToMeFiles();
         ListenToMeBridge.showChat(ChatList.dialogueId(id, item), player);
         ctx.getSource().sendSuccess(() -> Component.literal(
                 "已展示对话列表 '" + id + "' 中物品 '" + item + "' 的触发效果。"), false);
@@ -168,11 +178,7 @@ public final class LucineCommand {
     private static int reload(CommandContext<CommandSourceStack> ctx) {
         DataManager.INSTANCE.load();
         ListenToMeBridge.refresh();
-        ctx.getSource().getServer().getPlayerList().getPlayers().forEach(player -> {
-            PacketDistributor.sendToPlayer(player, new ModPayloads.SyncChatListIdsPayload(
-                    new ArrayList<>(DataManager.INSTANCE.chatLists().keySet())));
-            ModPayloads.sendChatListsTo(player);
-        });
+        ctx.getSource().getServer().getPlayerList().getPlayers().forEach(ModPayloads::sendChatListsTo);
         ctx.getSource().sendSuccess(() -> Component.literal("露景泉数据已重载，已同步给所有在线玩家。"), false);
         return 1;
     }

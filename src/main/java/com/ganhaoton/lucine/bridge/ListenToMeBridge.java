@@ -2,6 +2,7 @@ package com.ganhaoton.lucine.bridge;
 
 import com.ganhaoton.lucine.Debug;
 import com.ganhaoton.lucine.Lucine;
+import com.ganhaoton.lucine.data.DataManager;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.ModList;
 
@@ -74,10 +75,11 @@ public final class ListenToMeBridge {
         }
     }
 
-    /** 向指定玩家显示对话。player 为 null 时由 Listen to me 广播给所有在线玩家。 */
+    /** 向指定玩家显示对话。player 为 null 时由 Listen to me 广播给所有在线玩家。
+     *  只有本模组数据变更过（刚重新生成了文件）才让 Listen to me 重读磁盘。 */
     public static void showChat(String id, ServerPlayer player) {
         if (!available()) return;
-        refresh();
+        if (DataManager.INSTANCE.ensureGenerated()) refresh();
         try {
             showChatTo.invoke(null, id, player);
             Lucine.LOGGER.info("已触发对话 id={} player={}", id,
@@ -90,7 +92,7 @@ public final class ListenToMeBridge {
     /** 直接弹出成就。对话读完后 Listen to me 会自己弹，这里供 debug 命令直接使用。 */
     public static void showAchievement(String id, ServerPlayer player) {
         if (!available()) return;
-        refresh();
+        if (DataManager.INSTANCE.ensureGenerated()) refresh();
         try {
             showAchievementTo.invoke(null, id, player);
         } catch (Throwable t) {
