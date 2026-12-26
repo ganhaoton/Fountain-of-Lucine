@@ -17,6 +17,6 @@ public final class LoginSyncHandler {
     public static void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         // 单人/局域网主机与服务端共用 config 目录，写入同样的内容是幂等的，无需跳过
-        ModPayloads.sendChatListsTo(player);
+        ModPayloads.sendManifestTo(player);
     }
 }

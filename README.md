@@ -10,15 +10,15 @@
 
 当某个方块坐标被绑定到对话列表 ID，且玩家向该方块掷出对话列表中 `item` 指定的物品时，触发该物品对应的 `Dialog` 对话页；读完对话后可按配置弹出成就。
 
-本模组把每个对话列表里「物品 → 对话页」的组合生成成 Listen to me 格式的对话文件，写进它的 `config/chat/`（成就写进 `config/achievement/`），再调用它的显示 API。因此对话 UI 与成就横幅的观感与 Listen to me 完全一致。
+本模组把每个对话列表里「物品 → 对话页」的组合生成成 Listen to me 1.2.0 格式的对话文件，写进它的 `config/listentome/chat/`（成就写进 `config/listentome/achievement/`），再调用它的显示 API。正文支持一行内多段不同颜色。因此对话 UI 与成就横幅的观感与 Listen to me 完全一致。
 
 触发判定看掉落物的**实际位置**：玩家丢出的物品只要进入绑定方块那一格就触发一次对话，飞行途中经过也算，不要求落地。不受视角偏差影响。没移动过的掉落物（原地丢下、卡住）不触发；进入目标格后按丢出时的玩家反查归属，一次投掷只触发一次。
 
 ## 配置同步
 
-服务器是对话列表的权威来源。玩家连入服务器时，服务端自动把全部 `chatlist/*.json` 下发到客户端，存入按服务器区分的副本目录 `chatlist_server/<服务器IP的SHA-256>/`。`/lucine sync` 上传成功后、`/lucine reload` 执行后也会重新下发给所有在线玩家。传输按 512 KB 分片，避免单包超限。
+服务器是对话列表的权威来源。玩家连入服务器、`/lucine sync` 上传成功、`/lucine reload` 执行后，服务端下发「文件名 → 内容 sha256」清单；客户端比对本地副本，只请求缺失或 sha256 不同的文件，服务端按需回传并按 512 KB 分片。清单缓存在 `config/lucine/server/<服务器IP的SHA-256>.json`。
 
-本地 `config/chatlist/` 只存放玩家自己的文件，作为上传源；服务端下发的副本不会写入这里，因此本地改过但还没上传的文件不会被覆盖，不同服务器的列表也不会混在一起。对话显示不依赖本地文件——触发时服务端把对话内容直接通过网络包发给客户端。
+本地 `config/lucine/chatlist/` 只存放玩家自己的文件，作为上传源；服务端下发的副本写入按服务器区分的 `config/lucine/chatlist_server/<服务器IP的SHA-256>/`，不覆盖本地文件。对话显示不依赖本地文件——触发时服务端把对话内容直接通过网络包发给客户端。
 
 ## 命令
 
@@ -36,21 +36,24 @@
 
 ## 数据文件
 
-全部位于 `config/` 下：
+全部位于 `config/lucine/` 下（旧版散落在 `config/` 根目录的文件会在首次加载时自动复制进新目录，不删旧文件）：
 
 ```text
-config/
+config/lucine/
 ├── chatlist/
 │   └── <对话ID>.json
 ├── chatlist_server/
 │   └── <服务器IP的SHA-256>/
 │       └── <对话ID>.json
+├── server/
+│   └── <服务器IP的SHA-256>.json
 ├── bindings.json
 └── lucine_achievements.json
 ```
 
 - `chatlist/<对话ID>.json`：对话列表本体。服务器上是权威数据；客户端上是玩家自己的文件，用于上传。
-- `chatlist_server/<服务器IP的SHA-256>/<对话ID>.json`：客户端保存的服务器副本，连接时自动更新。
+- `chatlist_server/<服务器IP的SHA-256>/<对话ID>.json`：客户端保存的服务器副本，按 sha256 比对后更新。
+- `server/<服务器IP的SHA-256>.json`：服务端下发的清单，`{"chatlist":{"<文件名>":"<sha256>"}}`，用于校验按需下发的文件内容。
 - `bindings.json`：坐标绑定表，`{"bindings":[{"x":..,"y":..,"z":..,"list":"..."}]}`。
 - `lucine_achievements.json`：本模组自动创建过的成就 ID 清单，`{"owned":["..."]}`，用于清理不再使用的成就文件。
 
@@ -58,8 +61,8 @@ config/
 
 本模组只在数据变更（重载、创建、删除、上传）后重新生成 Listen to me 的对话与成就文件；正常投掷触发时不读写磁盘。
 
-- 对话：`config/chat/` 中 ID 以 `lucine:` 开头、但已没有对应数据的文件会被删除（列表被 `clean`、物品被移除或改名后遗留的文件）。其他模组或 Listen to me 自己的对话不会被触碰。
-- 成就：`config/achievement/` 中已存在的成就不会被覆盖。由本模组自动创建、且已没有任何列表引用的成就会被删除；清单建立之前生成的旧成就文件无法判断归属，需要手动清理。
+- 对话：`config/listentome/chat/` 中 ID 以 `lucine:` 开头、但已没有对应数据的文件会被删除（列表被 `clean`、物品被移除或改名后遗留的文件）。其他模组或 Listen to me 自己的对话不会被触碰。
+- 成就：`config/listentome/achievement/` 中已存在的成就不会被覆盖。由本模组自动创建、且已没有任何列表引用的成就会被删除；清单建立之前生成的旧成就文件无法判断归属，需要手动清理。
 
 ### 上传校验
 
@@ -75,7 +78,7 @@ config/
     {
       "item": ["minecraft:apple", "minecraft:golden_apple"],
       "Dialog": [
-        { "page": 1, "title": ["system", "#E6C875"], "text": ["你掷出了苹果。", "#FFFFFF"] },
+        { "page": 1, "title": ["system", "#E6C875"], "text": [{"text": "你掷出了", "color": "#FFFFFF"}, {"text": "苹果", "color": "#FF5555"}, {"text": "。", "color": "#FFFFFF"}] },
         { "page": 2, "title": ["system", "#E6C875"], "text": ["露景泉回应了你。", "#FFFFFF"] }
       ]
     },
@@ -102,15 +105,15 @@ config/
 | `Content[].Dialog` | object[] | 是 | 该组物品对应的对话页 |
 | `Dialog[].page` | number | 是 | 页码，显示时按升序排列 |
 | `Dialog[].title` | `[string, string?]` | 是 | `[讲述者, RGB颜色]`，颜色省略默认金黄 |
-| `Dialog[].text` | `[string, string?]` | 是 | `[对话内容, RGB颜色]`，颜色省略默认白色 |
+| `Dialog[].text` | `[string, string?]` 或 `object[]` | 是 | 单段 `[对话内容, RGB颜色]`；一行内多段不同颜色写 `[{"text":"...","color":"#RRGGBB"}, ...]`，兼容旧写法 |
 | `achievement` | object | 否 | 读完对话后弹出的成就，省略则不弹 |
 | `achievement.id` | string | 是 | 成就 ID，示例复用 `listentome:debug` |
 | `achievement.title` | `[string, string?]` | 是 | `[成就大标题, RGB颜色]`，颜色省略默认黑色 |
 
 补充说明：
 
-- 颜色可填 `#RRGGBB`、`RRGGBB` 或十进制 ARGB。成就横幅底色为深黑，渲染时纯黑会自动改为白色，避免文字不可见。
-- `$playername$` 在文本中会被替换为当前账号名。
+- 颜色可填 `#RRGGBB`、`RRGGBB` 或十进制 ARGB。正文对象段每段独立着色，单段与旧写法等价；`$playername$` 在每段文本中都会被替换为当前账号名。
+- 成就横幅底色为深黑，渲染时纯黑会自动改为白色，避免文字不可见。
 - `Content`、`Dialog` 字段名大小写敏感，请保持原样。
 - 同一物品不建议在多个 `Content` 项中重复出现；匹配时取第一项。
 - `achievement` 已存在时不覆盖（例如 `listentome:debug`），避免与 Listen to me 或其他模组的成就冲突。

@@ -13,7 +13,7 @@ import java.lang.reflect.Method;
  * 到 Listen to me / 听我说 的桥接层。全部用类名字符串 + 反射，编译期零耦合：
  * 对方没装时静默降级，CI 没有它的 jar 也能编译。
  *
- * 对话/成就文件由本模组直接写进它的 config/chat、config/achievement 目录；
+ * 对话/成就文件由本模组按 1.2.0 语法写进它的 config/listentome/chat、config/listentome/achievement 目录；
  * 这里负责刷新它的数据并调用它的显示 API。
  */
 public final class ListenToMeBridge {

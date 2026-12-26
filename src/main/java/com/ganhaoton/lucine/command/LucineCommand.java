@@ -178,7 +178,7 @@ public final class LucineCommand {
     private static int reload(CommandContext<CommandSourceStack> ctx) {
         DataManager.INSTANCE.load();
         ListenToMeBridge.refresh();
-        ctx.getSource().getServer().getPlayerList().getPlayers().forEach(ModPayloads::sendChatListsTo);
+        ctx.getSource().getServer().getPlayerList().getPlayers().forEach(ModPayloads::sendManifestTo);
         ctx.getSource().sendSuccess(() -> Component.literal("露景泉数据已重载，已同步给所有在线玩家。"), false);
         return 1;
     }
